@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ThermalSim Pro v24.0 - Anisotropic TIM Simulator</title>
+    <meta name="description" content="Simulatore termico avanzato con supporto per TIM anisotropici (Pyrolytic Graphite)">
+    
+    <!-- React 18 -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- Babel -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- Recharts -->
+    <script src="https://unpkg.com/recharts/umd/Recharts.js"></script>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        slate: {
+                            950: '#020617',
+                            900: '#0f172a',
+                            800: '#1e293b',
+                            700: '#334155',
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Consolas', 'monospace'],
+                    }
+                }
+            }
+        }
+    </script>
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap');
+        
+        * {
+            box-sizing: border-box;
+        }
+        
+        body {
+            margin: 0;
+            font-family: 'Inter', system-ui, sans-serif;
+            background-color: #020617;
+            color: #e2e8f0;
+            line-height: 1.5;
+        }
+        
+        .font-mono {
+            font-family: 'JetBrains Mono', Consolas, monospace;
+        }
+        
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            height: 6px;
+            background: #1e293b;
+            border-radius: 3px;
+            outline: none;
+            width: 100%;
+        }
+        
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 16px;
+            height: 16px;
+            background: #3b82f6;
+            border-radius: 50%;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        
+        input[type="range"]::-webkit-slider-thumb:hover {
+            transform: scale(1.2);
+            background: #60a5fa;
+        }
+        
+        input[type="range"]::-moz-range-thumb {
+            width: 16px;
+            height: 16px;
+            background: #3b82f6;
+            border-radius: 50%;
+            cursor: pointer;
+            border: none;
+        }
+        
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.8);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(51, 65, 85, 0.5);
+        }
+        
+        @keyframes pulse-warning {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+        
+        .animate-pulse-warning {
+            animation: pulse-warning 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+        
+        /* Scrollbar styling */
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+        
+        ::-webkit-scrollbar-track {
+            background: #0f172a;
+        }
+        
+        ::-webkit-scrollbar-thumb {
+            background: #334155;
+            border-radius: 4px;
+        }
+        
+        ::-webkit-scrollbar-thumb:hover {
+            background: #475569;
+        }
+        
+        .loading {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            color: #3b82f6;
+            font-size: 1.5rem;
+        }
+    </style>
+</head>
+<body>
+    <div id="root">
+        <div class="loading">Caricamento ThermalSim Pro...</div>
+    </div>
+
+    <script type="text/babel">
+        const { useState, useMemo, useEffect } = React;
+        const { 
+            Wind, Cpu, Settings, Fan, TrendingDown, Gauge, BarChart2, 
+            Crosshair, AlertTriangle, Layers, Ruler, Box, Thermometer, 
+            Zap, Target, Save, Flame, LayoutTemplate, ChevronDown, ChevronUp,
+            Info, RotateCcw, Download, Github, ExternalLink
+        } = lucide;
+        const { 
+            ComposedChart, Line, Area, XAxis, YAxis, CartesianGrid, 
+            Tooltip, ResponsiveContainer, ReferenceLine, BarChart, Bar, Cell
+        } = Recharts;
+
+        // Utility Functions
+        const safeNum = (val, fallback = 0) => {
+            if (val === null || val === undefined || val === Infinity || val === -Infinity || isNaN(val)) return fallback;
+            return Number(val);
+        };
+
+        // Physics Engine v24.0
+        const solveSystem = (inputs, V_in) => {
+            try {
+                const { 
+                    W, L, H_fin, t_fin, t_base, s, As, Mat, P, Tamb, Rjc, 
+                    TimMode, Rtim_basic, Tim_t, Tim_kz, Tim_kxy, Tim_Size 
+                } = inputs;
+                
+                const V_in_safe = Math.max(0.001, V_in || 0.05);
+                const k_mat = Mat === 'CU' ? 390 : 200; 
+                const rho = 1.184; 
+                const mu = 1.85e-5; 
+                const nu = mu/rho; 
+                const k_air = 0.026; 
+                const Pr = 0.71;
+                
+                let R_tim_total = 0;
+                let As_heatsink = As;
+                let TimEffectiveness = 1;
+
+                if (TimMode === 'advanced') {
+                    const t_tim_m = Math.max(0.00001, Tim_t);
+                    const r_die = Math.sqrt(As / Math.PI);
+                    const max_tim_side = Math.min(W, L);
+                    const actual_tim_side = Math.min(max_tim_side, Math.max(Math.sqrt(As), Tim_Size));
+                    const A_tim_physical = Math.pow(actual_tim_side, 2);
+                    const r_tim_physical = Math.sqrt(A_tim_physical / Math.PI);
+                    const k_eff_tim = Math.sqrt(Tim_kxy * Tim_kz);
+                    const geometric_ratio_tim = Math.max(1.0001, r_tim_physical / r_die);
+                    const R_spread_tim = Math.log(geometric_ratio_tim) / (2 * Math.PI * k_eff_tim * t_tim_m);
+                    const R_cond_tim_z = t_tim_m / (Tim_kz * As);
+                    R_tim_total = R_spread_tim + R_cond_tim_z;
+                    As_heatsink = A_tim_physical;
+                    TimEffectiveness = geometric_ratio_tim;
+                } else {
+                    R_tim_total = Rtim_basic;
+                    As_heatsink = As;
+                }
+
+                const N_fins = Math.max(2, Math.floor((W + s) / (t_fin + s)));
+                const N_channels = Math.max(1, N_fins - 1);
+                const s_real = (W - (N_fins * t_fin)) / N_channels;
+                const s_safe = Math.max(0.0001, s_real);
+                const H_safe = Math.max(0.001, H_fin);
+                const Area_ch = s_safe * H_safe;
+                const Dh = (4 * Area_ch) / (2 * (s_safe + H_safe));
+                const sigma = s_safe / (s_safe + t_fin);
+                const V_ch = V_in_safe / sigma;
+                const Re = Math.max(10, (V_ch * Dh) / nu);
+                const A_ch = Math.pow(2.457 * Math.log(1 / Math.pow(7/Re, 0.9)), 16);
+                const B_ch = Math.pow(37530/Re, 16);
+                const f = 8 * Math.pow(Math.pow(8/Re, 12) + 1/Math.pow(A_ch + B_ch, 1.5), 1/12);
+                const dP_fric = f * (L/Dh) * (0.5 * rho * Math.pow(V_ch, 2));
+                const dP_local = (0.42*(1-Math.pow(sigma,2)) + Math.pow(1-sigma,2)) * (0.5 * rho * Math.pow(V_ch, 2));
+                const dP_tot = dP_fric + dP_local;
+                
+                let Nu;
+                const alpha_ch = Math.min(s_safe, H_safe) / Math.max(s_safe, H_safe);
+                if (Re < 2300) {
+                    const Nu_fd = 8.235 * (1 - 1.883*alpha_ch + 3.767*Math.pow(alpha_ch,2) - 5.814*Math.pow(alpha_ch,3) + 5.361*Math.pow(alpha_ch,4) - 2*Math.pow(alpha_ch,5));
+                    const Gz = (Dh/L) * Re * Pr;
+                    const Nu_entry = 1.615 * Math.pow(Gz, 1/3);
+                    Nu = Math.pow(Math.pow(Nu_fd, 3) + Math.pow(Nu_entry, 3), 1/3);
+                } else {
+                    const Nu_turb = (f/8) * (Re - 1000) * Pr / (1 + 12.7 * Math.sqrt(f/8) * (Math.pow(Pr, 2/3) - 1));
+                    Nu = Nu_turb * (1 + Math.pow(Dh/L, 0.7)/3);
+                }
+                const h_conv = Nu * k_air / Dh;
+                const m_fin = Math.sqrt((2 * h_conv) / (k_mat * t_fin));
+                const eta_fin = Math.tanh(m_fin * H_safe) / (m_fin * H_safe);
+                const A_fins = N_fins * 2 * H_safe * L * eta_fin;
+                const A_base_conv = N_channels * s_safe * L;
+                const R_conv = 1 / (h_conv * (A_fins + A_base_conv));
+                
+                const r_source_hs = Math.sqrt(As_heatsink / Math.PI);  
+                const r_base_hs = Math.sqrt((W * L) / Math.PI); 
+                const geometric_ratio_hs = Math.max(1.01, r_base_hs / r_source_hs);
+                const R_spread_hs = Math.log(geometric_ratio_hs) / (2 * Math.PI * k_mat * t_base);
+                const R_cond_base = t_base / (k_mat * As_heatsink);
+                
+                const R_tot = Rjc + R_tim_total + R_spread_hs + R_cond_base + R_conv;
+                const dt_jc = P * Rjc;
+                const dt_tim = P * R_tim_total;
+                const dt_spread = P * R_spread_hs;
+                const dt_cond = P * R_cond_base;
+                const dt_conv = P * R_conv; 
+                const Tj = Tamb + (P * R_tot);
+                const Ths_avg = Tamb + dt_conv; 
+                const Ths_max = Ths_avg + dt_cond + dt_spread;
+
+                return {
+                    dP: safeNum(dP_tot),
+                    Tj: safeNum(Tj),
+                    Ths_max: safeNum(Ths_max),
+                    Ths_avg: safeNum(Ths_avg),
+                    v_ch: safeNum(V_ch),
+                    Re: safeNum(Re),
+                    N_fins,
+                    P_max: safeNum((100 - Tamb)/R_tot),
+                    R_th_total: R_tot,
+                    TimEffectiveness,
+                    breakdown: { R_jc: Rjc, R_tim: R_tim_total, R_spread: R_spread_hs, R_cond: R_cond_base, R_conv, dt_jc, dt_tim, dt_spread, dt_cond, dt_conv }
+                };
+            } catch (e) {
+                console.error("Physics error:", e);
+                return { dP: 1000, Tj: 200, Ths_max: 200, Ths_avg: 200, TimEffectiveness: 1, N_fins: 0, R_th_total: 999, P_max: 0, breakdown: { dt_spread: 0, dt_tim: 0, R_tim: 0, R_spread: 0, R_cond: 0, R_conv: 0, R_jc: 0 } };
+            }
+        };
+
+        // UI Components
+        const ControlSection = ({ title, icon: Icon, color, children, isOpen = true }) => {
+            const [expanded, setExpanded] = useState(isOpen);
+            const borderColors = { blue: 'border-l-blue-500', emerald: 'border-l-emerald-500', red: 'border-l-red-500', cyan: 'border-l-cyan-500', orange: 'border-l-orange-500', purple: 'border-l-purple-500' };
+            const headerColors = { blue: 'text-blue-400', emerald: 'text-emerald-400', red: 'text-red-400', cyan: 'text-cyan-400', orange: 'text-orange-400', purple: 'text-purple-400' };
+            
+            return (
+                <div className={`glass-panel rounded-xl overflow-hidden border-l-4 ${borderColors[color] || 'border-l-slate-500'} shadow-lg transition-all duration-300`}>
+                    <button onClick={() => setExpanded(!expanded)} className="w-full p-4 flex items-center justify-between hover:bg-slate-800/50 transition-colors">
+                        <h3 className={`text-[11px] font-bold uppercase tracking-wider flex items-center gap-2 ${headerColors[color]}`}>
+                            <Icon size={16} /> {title}
+                        </h3>
+                        {expanded ? <ChevronUp size={14} className="text-slate-500" /> : <ChevronDown size={14} className="text-slate-500" />}
+                    </button>
+                    {expanded && <div className="px-4 pb-4 space-y-4">{children}</div>}
+                </div>
+            );
+        };
+
+        const NumberInput = ({ label, value, onChange, min, max, step = 1, unit = '', tooltip = '' }) => (
+            <div className="flex flex-col gap-1.5 group">
+                <div className="flex items-center justify-between">
+                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wide flex items-center gap-1">
+                        {label}
+                        {tooltip && <Info size={10} className="text-slate-600 cursor-help" title={tooltip} />}
+                    </label>
+                    <span className="text-[10px] font-mono text-slate-500">{unit}</span>
+                </div>
+                <input type="number" value={value} onChange={e => onChange(Number(e.target.value))} min={min} max={max} step={step}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-slate-200 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500/20 transition-all hover:border-slate-600" />
+            </div>
+        );
+
+        const Slider = ({ label, value, onChange, min, max, step = 1, unit, tooltip = '' }) => (
+            <div className="space-y-2 group">
+                <div className="flex justify-between items-center">
+                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wide flex items-center gap-1">
+                        {label}
+                        {tooltip && <Info size={10} className="text-slate-600 cursor-help" title={tooltip} />}
+                    </label>
+                    <span className="text-xs font-mono font-bold text-blue-400 bg-blue-400/10 px-2 py-0.5 rounded">{value} {unit}</span>
+                </div>
+                <input type="range" min={min} max={max} step={step} value={value} onChange={e => onChange(Number(e.target.value))} className="w-full accent-blue-500" />
+                <div className="flex justify-between text-[9px] text-slate-600 font-mono"><span>{min}</span><span>{max}</span></div>
+            </div>
+        );
+
+        const MetricCard = ({ label, value, unit, icon: Icon, color, subValue, subLabel, trend }) => {
+            const colors = {
+                red: 'from-red-500/20 to-transparent border-red-500/30 text-red-400',
+                emerald: 'from-emerald-500/20 to-transparent border-emerald-500/30 text-emerald-400',
+                blue: 'from-blue-500/20 to-transparent border-blue-500/30 text-blue-400',
+                cyan: 'from-cyan-500/20 to-transparent border-cyan-500/30 text-cyan-400',
+                yellow: 'from-yellow-500/20 to-transparent border-yellow-500/30 text-yellow-400',
+                orange: 'from-orange-500/20 to-transparent border-orange-500/30 text-orange-400',
+                purple: 'from-purple-500/20 to-transparent border-purple-500/30 text-purple-400'
+            };
+            
+            return (
+                <div className={`glass-panel p-4 rounded-xl border relative overflow-hidden group hover:border-slate-600 transition-all duration-300 ${colors[color] || colors.blue}`}>
+                    <div className={`absolute inset-0 bg-gradient-to-br ${colors[color]?.split(' ')[0] || 'from-blue-500/10'} opacity-0 group-hover:opacity-100 transition-opacity`}></div>
+                    <div className="relative z-10">
+                        <div className="flex items-center justify-between mb-2">
+                            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">{label}</span>
+                            <Icon size={16} className={colors[color]?.split(' ')[2] || 'text-blue-400'} />
+                        </div>
+                        <div className="flex items-baseline gap-2">
+                            <span className="text-2xl font-mono font-bold text-slate-100">{value}</span>
+                            <span className="text-xs text-slate-500 font-medium">{unit}</span>
+                        </div>
+                        {(subValue || trend) && (
+                            <div className="mt-2 flex items-center gap-2 text-[10px] text-slate-400">
+                                {subValue && <span className="font-mono bg-slate-950/50 px-1.5 py-0.5 rounded">{subLabel}: {subValue}{unit}</span>}
+                                {trend && <span className={`flex items-center gap-1 ${trend > 0 ? 'text-emerald-400' : 'text-red-400'}`}>{trend > 0 ? '↓' : '↑'} {Math.abs(trend).toFixed(1)}%</span>}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        const ResistanceCard = ({ label, sublabel, r_val, dt, total_dt, colorClass, icon: Icon }) => {
+            const safe_r = safeNum(r_val); 
+            const safe_dt = safeNum(dt); 
+            const percentage = total_dt > 0 ? (safe_dt / total_dt) * 100 : 0;
+            const colorMap = {
+                red: { bg: 'bg-red-500', text: 'text-red-400', border: 'border-red-500/30', glow: 'shadow-red-500/20' },
+                orange: { bg: 'bg-orange-500', text: 'text-orange-400', border: 'border-orange-500/30', glow: 'shadow-orange-500/20' },
+                yellow: { bg: 'bg-amber-500', text: 'text-amber-400', border: 'border-amber-500/30', glow: 'shadow-amber-500/20' },
+                blue: { bg: 'bg-blue-500', text: 'text-blue-400', border: 'border-blue-500/30', glow: 'shadow-blue-500/20' },
+                cyan: { bg: 'bg-cyan-500', text: 'text-cyan-400', border: 'border-cyan-500/30', glow: 'shadow-cyan-500/20' },
+                purple: { bg: 'bg-purple-500', text: 'text-purple-400', border: 'border-purple-500/30', glow: 'shadow-purple-500/20' }
+            };
+            const colors = colorMap[colorClass] || colorMap.blue;
+            const isHigh = safe_dt > 5 && (colorClass === 'yellow' || colorClass === 'orange');
+            
+            return (
+                <div className={`glass-panel p-4 rounded-xl border ${colors.border} flex flex-col justify-between h-full hover:shadow-lg ${colors.glow} transition-all duration-300 ${isHigh ? 'ring-1 ring-amber-500/50' : ''}`}>
+                    <div>
+                        <div className="flex items-center justify-between mb-3">
+                            <div className="flex items-center gap-2">
+                                {Icon && <Icon size={14} className={colors.text} />}
+                                <div>
+                                    <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">{label}</div>
+                                    {sublabel && <div className="text-[9px] text-slate-600 uppercase">({sublabel})</div>}
+                                </div>
+                            </div>
+                            {isHigh && <AlertTriangle size={14} className="text-amber-500 animate-pulse-warning" title="Alto contributo termico" />}
+                        </div>
+                        <div className="flex items-baseline gap-2 mt-2">
+                            <span className={`text-2xl font-mono font-bold ${colors.text}`}>{safe_r.toFixed(3)}</span>
+                            <span className="text-[10px] text-slate-500 font-bold uppercase">K/W</span>
+                        </div>
+                    </div>
+                    <div className="mt-4 space-y-2">
+                        <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
+                            <div className={`h-full ${colors.bg} rounded-full transition-all duration-500 ease-out`} style={{ width: `${Math.min(percentage, 100)}%` }} />
+                        </div>
+                        <div className="flex justify-between items-center text-[11px] font-mono border-t border-slate-800 pt-2">
+                            <span className="text-slate-500">{percentage.toFixed(1)}%</span>
+                            <span className="text-slate-400">ΔT {safe_dt.toFixed(1)}K</span>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const PresetButton = ({ label, config, onClick, active }) => (
+            <button onClick={() => onClick(config)}
+                className={`px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase transition-all duration-200 border ${active ? 'bg-blue-600 border-blue-500 text-white shadow-lg shadow-blue-900/30' : 'bg-slate-800 border-slate-700 text-slate-400 hover:bg-slate-700 hover:border-slate-600'}`}>
+                {label}
+            </button>
+        );
+
+        // Main App
+        const ThermalSimApp = () => {
+            const defaultConfig = {
+                W: 60, L: 60, t_base: 3.0, H_fin: 25, Gap: 1.5, t_fin: 0.4,
+                P: 150, DieSize: 25, Tamb: 25, Rjc: 0.5,
+                TimMode: 'advanced', Rtim_basic: 0.2, Tim_t: 0.2, Tim_kz: 15, Tim_kxy: 1500, Tim_Size: 40,
+                FanPmax: 120, FanQmax: 15, FanCount: 1, Material: 'CU'
+            };
+
+            const presets = {
+                'CPU High-End': { ...defaultConfig, P: 250, DieSize: 30, Tim_Size: 50, Tim_t: 0.15 },
+                'GPU Gaming': { ...defaultConfig, P: 300, DieSize: 40, W: 80, L: 80, Tim_Size: 60 },
+                'LED COB': { ...defaultConfig, P: 50, DieSize: 12, Tim_Size: 20, Material: 'AL' },
+                'MOSFET': { ...defaultConfig, P: 80, DieSize: 10, Tim_Size: 15, Tim_t: 0.1 }
+            };
+
+            const [config, setConfig] = useState(defaultConfig);
+            const [savedConfigs, setSavedConfigs] = useState([]);
+            const [showSaveDialog, setShowSaveDialog] = useState(false);
+            const [configName, setConfigName] = useState('');
+            const [baselineResult, setBaselineResult] = useState(null);
+
+            useEffect(() => {
+                try {
+                    const saved = localStorage.getItem('thermalConfigs_v24');
+                    if (saved) setSavedConfigs(JSON.parse(saved));
+                } catch (e) { console.error('Error loading configs:', e); }
+            }, []);
+
+            const updateConfig = (key, value) => setConfig(prev => ({ ...prev, [key]: value }));
+
+            const saveCurrentConfig = () => {
+                if (!configName.trim()) return;
+                const newConfig = { ...config, id: Date.now(), name: configName, timestamp: new Date().toISOString() };
+                const updated = [...savedConfigs, newConfig];
+                setSavedConfigs(updated);
+                localStorage.setItem('thermalConfigs_v24', JSON.stringify(updated));
+                setShowSaveDialog(false);
+                setConfigName('');
+            };
+
+            const loadConfig = (savedConfig) => {
+                const { id, name, timestamp, ...configData } = savedConfig;
+                setConfig(configData);
+            };
+
+            const deleteConfig = (id) => {
+                const updated = savedConfigs.filter(c => c.id !== id);
+                setSavedConfigs(updated);
+                localStorage.setItem('thermalConfigs_v24', JSON.stringify(updated));
+            };
+
+            const resetToDefaults = () => {
+                if (confirm('Resettare tutti i parametri ai valori predefiniti?')) setConfig(defaultConfig);
+            };
+
+            const inputs = useMemo(() => ({ 
+                W: config.W/1000, L: config.L/1000, H_fin: config.H_fin/1000, t_fin: config.t_fin/1000, t_base: config.t_base/1000, s: config.Gap/1000, 
+                As: Math.pow(config.DieSize/1000, 2), Mat: config.Material, P: config.P, Tamb: config.Tamb, Rjc: config.Rjc,
+                TimMode: config.TimMode, Rtim_basic: config.Rtim_basic, Tim_t: config.Tim_t/1000, Tim_kz: config.Tim_kz, Tim_kxy: config.Tim_kxy, Tim_Size: config.Tim_Size/1000
+            }), [config]);
+
+            const { data, operatingPoint, totalQmax } = useMemo(() => {
+                const pts = [];
+                const Area_In = (config.W/1000) * (config.H_fin/1000); 
+                const Qmax_total = config.FanQmax * config.FanCount;
+                let bestOp = null, minDiff = Infinity;
+
+                for (let v = 0.05; v <= 15; v += 0.25) {
+                    const res = solveSystem(inputs, v);
+                    const Q_cfm = (v * Area_In) / 0.0004719;
+                    const fanP = config.FanPmax * (1 - Math.pow(Math.min(1, Q_cfm / Math.max(1, Qmax_total)), 2));
+                    const fanP_clamped = Math.max(0, fanP);
+                    pts.push({ v, Q: Q_cfm, dP_sys: res.dP, dP_fan: fanP_clamped, Tj: res.Tj, Ths: res.Ths_max });
+                    const diff = Math.abs(res.dP - fanP_clamped);
+                    if (diff < minDiff) { minDiff = diff; bestOp = { ...res, v, Q: Q_cfm, Q_single: Q_cfm / config.FanCount }; }
+                }
+                return { data: pts, operatingPoint: bestOp || solveSystem(inputs, 1), totalQmax: Qmax_total };
+            }, [inputs, config]);
+
+            useEffect(() => {
+                if (config.TimMode === 'advanced') {
+                    const baselineInputs = { ...inputs, TimMode: 'basic', Rtim_basic: 0.15 };
+                    const baseline = solveSystem(baselineInputs, operatingPoint.v);
+                    setBaselineResult(baseline);
+                } else setBaselineResult(null);
+            }, [config.TimMode, inputs, operatingPoint.v]);
+
+            const b = operatingPoint.breakdown || { dt_jc: 0, dt_tim: 0, dt_spread: 0, dt_cond: 0, dt_conv: 0, R_jc: 0, R_tim: 0, R_spread: 0, R_cond: 0, R_conv: 0 };
+            const safeTj = safeNum(operatingPoint.Tj);
+            const safeThsMax = safeNum(operatingPoint.Ths_max);
+            const TotalDeltaT = safeTj - config.Tamb;
+            const improvement = baselineResult ? ((baselineResult.Tj - safeTj) / baselineResult.Tj * 100) : 0;
+
+            const thermalStackData = [
+                { name: 'Junction', temp: config.Tamb + b.dt_jc + b.dt_tim + b.dt_spread + b.dt_cond + b.dt_conv, fill: '#ef4444' },
+                { name: 'TIM', temp: config.Tamb + b.dt_tim + b.dt_spread + b.dt_cond + b.dt_conv, fill: '#f97316' },
+                { name: 'Base Hot', temp: config.Tamb + b.dt_spread + b.dt_cond + b.dt_conv, fill: '#fbbf24' },
+                { name: 'Base Avg', temp: config.Tamb + b.dt_cond + b.dt_conv, fill: '#3b82f6' },
+                { name: 'Convection', temp: config.Tamb + b.dt_conv, fill: '#06b6d4' },
+                { name: 'Ambient', temp: config.Tamb, fill: '#64748b' },
+            ].reverse();
+
+            const exportData = () => {
+                const dataStr = JSON.stringify({ config, results: operatingPoint, timestamp: new Date().toISOString() }, null, 2);
+                const blob = new Blob([dataStr], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `thermal-sim-${Date.now()}.json`;
+                a.click();
+            };
+
+            return (
+                <div className="min-h-screen bg-slate-950 text-slate-200 font-sans selection:bg-blue-500/30">
+                    <header className="glass-panel border-b border-slate-800 p-4 sticky top-0 z-30">
+                        <div className="max-w-[1600px] mx-auto flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+                            <div className="flex items-center gap-3">
+                                <div className="bg-gradient-to-br from-blue-600 to-blue-700 p-2.5 rounded-xl shadow-lg shadow-blue-900/30">
+                                    <Cpu className="text-white" size={24} />
+                                </div>
+                                <div>
+                                    <h1 className="text-xl font-bold text-white tracking-tight flex items-center gap-2">
+                                        ThermalSim Pro <span className="text-xs bg-blue-500/20 text-blue-400 px-2 py-0.5 rounded-full border border-blue-500/30">v24.0</span>
+                                    </h1>
+                                    <p className="text-[10px] text-slate-500 uppercase tracking-widest font-medium">Anisotropic TIM Heat Spreader Engine</p>
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <a href="https://github.com" target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-bold transition-all border border-slate-700">
+                                    <Github size={14} /> GitHub
+                                </a>
+                                <button onClick={resetToDefaults} className="flex items-center gap-2 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-bold transition-all border border-slate-700">
+                                    <RotateCcw size={14} /> Reset
+                                </button>
+                                <button onClick={() => setShowSaveDialog(true)} className="flex items-center gap-2 px-3 py-2 bg-blue-600/20 hover:bg-blue-600/30 text-blue-400 border border-blue-500/30 rounded-lg text-xs font-bold transition-all">
+                                    <Save size={14} /> Salva
+                                </button>
+                                <button onClick={exportData} className="flex items-center gap-2 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-bold transition-all border border-slate-700">
+                                    <Download size={14} /> Esporta
+                                </button>
+                            </div>
+                        </div>
+                    </header>
+
+                    {showSaveDialog && (
+                        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+                            <div className="glass-panel rounded-2xl p-6 max-w-md w-full border border-slate-700 shadow-2xl">
+                                <h3 className="text-lg font-bold text-white mb-4">Salva Configurazione</h3>
+                                <input type="text" value={configName} onChange={e => setConfigName(e.target.value)} placeholder="Nome configurazione..." 
+                                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-4 py-3 text-sm text-slate-200 focus:border-blue-500 focus:outline-none mb-4" 
+                                    onKeyPress={e => e.key === 'Enter' && saveCurrentConfig()} />
+                                <div className="flex gap-2 justify-end">
+                                    <button onClick={() => setShowSaveDialog(false)} className="px-4 py-2 text-slate-400 hover:text-slate-200 text-sm font-bold">Annulla</button>
+                                    <button onClick={saveCurrentConfig} disabled={!configName.trim()} className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-sm font-bold transition-colors">Salva</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    <main className="max-w-[1600px] mx-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+                        <div className="lg:col-span-3 space-y-4">
+                            <div className="glass-panel rounded-xl p-4 border border-slate-800">
+                                <h3 className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-3 flex items-center gap-2"><Target size={12} /> Preset Rapidi</h3>
+                                <div className="grid grid-cols-2 gap-2">
+                                    {Object.entries(presets).map(([name, presetConfig]) => (
+                                        <PresetButton key={name} label={name} config={presetConfig} onClick={loadConfig} active={JSON.stringify(config) === JSON.stringify(presetConfig)} />
+                                    ))}
+                                </div>
+                            </div>
+
+                            {savedConfigs.length > 0 && (
+                                <div className="glass-panel rounded-xl p-4 border border-slate-800 max-h-48 overflow-y-auto">
+                                    <h3 className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-3">Configurazioni Salvate</h3>
+                                    <div className="space-y-2">
+                                        {savedConfigs.map(saved => (
+                                            <div key={saved.id} className="flex items-center justify-between p-2 bg-slate-950 rounded-lg border border-slate-800 hover:border-slate-700 transition-colors group">
+                                                <button onClick={() => loadConfig(saved)} className="text-xs text-slate-300 hover:text-white text-left flex-1 truncate">{saved.name}</button>
+                                                <button onClick={() => deleteConfig(saved.id)} className="text-slate-600 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity px-2">×</button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            <ControlSection title="Sorgente Termica" icon={Flame} color="red">
+                                <Slider label="Potenza" value={config.P} onChange={v => updateConfig('P', v)} min={10} max={500} step={5} unit="W" tooltip="Potenza termica dissipata dal componente" />
+                                <div className="grid grid-cols-2 gap-3">
+                                    <NumberInput label="Die Size" value={config.DieSize} onChange={v => updateConfig('DieSize', v)} min={5} max={100} step={1} unit="mm" tooltip="Dimensione del die o chip" />
+                                    <NumberInput label="Rjc" value={config.Rjc} onChange={v => updateConfig('Rjc', v)} min={0.01} max={2} step={0.01} unit="K/W" tooltip="Resistenza termica Junction-to-Case" />
+                                </div>
+                                <div className="p-2 bg-slate-950 rounded-lg border border-slate-800">
+                                    <div className="text-[9px] text-slate-500 uppercase mb-1">Densità di potenza</div>
+                                    <div className="text-sm font-mono font-bold text-orange-400">{(config.P / Math.pow(config.DieSize/10, 2)).toFixed(1)} W/cm²</div>
+                                </div>
+                            </ControlSection>
+
+                            <ControlSection title="Interfaccia Termica (TIM)" icon={Layers} color="orange" isOpen={true}>
+                                <div className="flex gap-2 mb-4 p-1 bg-slate-950 rounded-lg">
+                                    <button onClick={() => updateConfig('TimMode', 'basic')} className={`flex-1 py-2 px-3 rounded-md text-[10px] font-bold uppercase transition-all ${config.TimMode === 'basic' ? 'bg-orange-600 text-white shadow-lg' : 'text-slate-500 hover:text-slate-300'}`}>Standard</button>
+                                    <button onClick={() => updateConfig('TimMode', 'advanced')} className={`flex-1 py-2 px-3 rounded-md text-[10px] font-bold uppercase transition-all ${config.TimMode === 'advanced' ? 'bg-orange-600 text-white shadow-lg' : 'text-slate-500 hover:text-slate-300'}`}>Anisotropico</button>
+                                </div>
+
+                                {config.TimMode === 'basic' ? (
+                                    <div className="space-y-4">
+                                        <Slider label="R_tim" value={config.Rtim_basic} onChange={v => updateConfig('Rtim_basic', v)} min={0.01} max={1.0} step={0.01} unit="K/W" tooltip="Resistenza termica totale dell'interfaccia" />
+                                        <div className="p-3 bg-slate-950 rounded-lg border border-slate-800 space-y-2">
+                                            <div className="text-[9px] text-slate-500 uppercase font-bold">Materiali Preset</div>
+                                            <div className="grid grid-cols-2 gap-2">
+                                                <button onClick={() => updateConfig('Rtim_basic', 0.08)} className="px-2 py-1.5 bg-slate-900 hover:bg-slate-800 rounded text-[9px] text-slate-400 transition-colors">Metallo Liquido</button>
+                                                <button onClick={() => updateConfig('Rtim_basic', 0.15)} className="px-2 py-1.5 bg-slate-900 hover:bg-slate-800 rounded text-[9px] text-slate-400 transition-colors">Pasta Argento</button>
+                                                <button onClick={() => updateConfig('Rtim_basic', 0.25)} className="px-2 py-1.5 bg-slate-900 hover:bg-slate-800 rounded text-[9px] text-slate-400 transition-colors">Pasta Standard</button>
+                                                <button onClick={() => updateConfig('Rtim_basic', 0.5)} className="px-2 py-1.5 bg-slate-900 hover:bg-slate-800 rounded text-[9px] text-slate-400 transition-colors">Pad Siliconico</button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <div className="space-y-4">
+                                        <div className="p-3 bg-gradient-to-r from-orange-950/50 to-transparent border border-orange-900/30 rounded-lg">
+                                            <div className="flex items-center gap-2 mb-2"><Target size={12} className="text-orange-400" /><span className="text-[10px] font-bold text-orange-400 uppercase">Grafite / PGS</span></div>
+                                            <p className="text-[9px] text-slate-400 leading-relaxed">Pyrolytic Graphite Sheet con alta conducibilità nel piano (kxy) per spreading laterale ottimale.</p>
+                                        </div>
+                                        <Slider label="Spessore" value={config.Tim_t} onChange={v => updateConfig('Tim_t', v)} min={0.025} max={2.0} step={0.025} unit="mm" tooltip="Spessore del pad grafite" />
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <NumberInput label="kxy (piano)" value={config.Tim_kxy} onChange={v => updateConfig('Tim_kxy', v)} min={100} max={2000} step={50} unit="W/mK" tooltip="Conducibilità nel piano (x-y)" />
+                                            <NumberInput label="kz (spessore)" value={config.Tim_kz} onChange={v => updateConfig('Tim_kz', v)} min={1} max={50} step={1} unit="W/mK" tooltip="Conducibilità attraverso lo spessore (z)" />
+                                        </div>
+                                        <Slider label="Dimensione Pad" value={config.Tim_Size} onChange={v => updateConfig('Tim_Size', Math.max(config.DieSize, v))} min={config.DieSize} max={Math.min(config.W, config.L)} step={1} unit="mm" tooltip="Dimensione laterale del pad (deve essere ≥ del die)" />
+                                        <div className="flex items-center justify-between p-2 bg-slate-950 rounded-lg border border-slate-800">
+                                            <span className="text-[10px] text-slate-500">Ratio Anisotropia:</span>
+                                            <span className="text-sm font-mono font-bold text-orange-400">{(config.Tim_kxy/config.Tim_kz).toFixed(0)}:1</span>
+                                        </div>
+                                        {improvement > 0 && (
+                                            <div className="p-2 bg-emerald-950/30 border border-emerald-900/30 rounded-lg">
+                                                <div className="text-[9px] text-emerald-400 uppercase font-bold mb-1">Vantaggio vs Standard</div>
+                                                <div className="text-lg font-mono font-bold text-emerald-400">-{improvement.toFixed(1)}% Tj</div>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </ControlSection>
+
+                            <ControlSection title="Geometria Dissipatore" icon={Box} color="blue">
+                                <div className="grid grid-cols-2 gap-3 mb-3">
+                                    <NumberInput label="Larghezza" value={config.W} onChange={v => updateConfig('W', v)} min={20} max={500} step={5} unit="mm" />
+                                    <NumberInput label="Lunghezza" value={config.L} onChange={v => updateConfig('L', v)} min={20} max={500} step={5} unit="mm" />
+                                </div>
+                                <Slider label="Altezza Alette" value={config.H_fin} onChange={v => updateConfig('H_fin', v)} min={5} max={100} step={1} unit="mm" tooltip="Altezza delle alette dal base" />
+                                <Slider label="Spessore Base" value={config.t_base} onChange={v => updateConfig('t_base', v)} min={1} max={20} step={0.5} unit="mm" tooltip="Spessore della base del dissipatore" />
+                                <Slider label="Spessore Alette" value={config.t_fin} onChange={v => updateConfig('t_fin', v)} min={0.2} max={5} step={0.1} unit="mm" />
+                                <Slider label="Gap Alette" value={config.Gap} onChange={v => updateConfig('Gap', v)} min={0.5} max={10} step={0.1} unit="mm" tooltip="Distanza tra le alette" />
+                                <div className="mt-4 p-3 bg-slate-950 rounded-lg border border-slate-800">
+                                    <label className="text-[9px] font-bold text-slate-500 uppercase mb-2 block">Materiale</label>
+                                    <div className="flex gap-2">
+                                        <button onClick={() => updateConfig('Material', 'AL')} className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${config.Material === 'AL' ? 'bg-blue-600 text-white shadow-lg' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}>Alluminio (200)</button>
+                                        <button onClick={() => updateConfig('Material', 'CU')} className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${config.Material === 'CU' ? 'bg-orange-600 text-white shadow-lg' : 'bg-slate-900 text-slate-400 hover:bg-slate-800'}`}>Rame (390)</button>
+                                    </div>
+                                </div>
+                            </ControlSection>
+
+                            <ControlSection title="Sistema Raffreddamento" icon={Wind} color="cyan">
+                                <Slider label="Numero Ventole" value={config.FanCount} onChange={v => updateConfig('FanCount', v)} min={1} max={8} step={1} unit="pz" />
+                                <Slider label="Pressione Max" value={config.FanPmax} onChange={v => updateConfig('FanPmax', v)} min={10} max={500} step={5} unit="Pa" tooltip="Pressione statica massima della ventola" />
+                                <Slider label="Portata Max" value={config.FanQmax} onChange={v => updateConfig('FanQmax', v)} min={5} max={100} step={1} unit="CFM" tooltip="Portata volumetrica massima" />
+                                <Slider label="T Ambiente" value={config.Tamb} onChange={v => updateConfig('Tamb', v)} min={10} max={60} step={1} unit="°C" />
+                            </ControlSection>
+                        </div>
+
+                        <div className="lg:col-span-9 space-y-4">
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                                <MetricCard label="Temp. Junction" value={safeTj.toFixed(1)} unit="°C" icon={Thermometer} color={safeTj > 85 ? 'red' : safeTj > 70 ? 'orange' : 'emerald'} subValue={safeThsMax.toFixed(1)} subLabel="HS Max" trend={improvement} />
+                                <MetricCard label="Pressione Sistema" value={safeNum(operatingPoint.dP).toFixed(1)} unit="Pa" icon={Gauge} color="blue" subValue={safeNum(operatingPoint.v_ch).toFixed(1)} subLabel="v" />
+                                <MetricCard label="Portata Totale" value={safeNum(operatingPoint.Q).toFixed(1)} unit="CFM" icon={Wind} color="cyan" subValue={(safeNum(operatingPoint.Q)/config.FanCount).toFixed(1)} subLabel="per fan" />
+                                <MetricCard label="Potenza Max" value={safeNum(operatingPoint.P_max).toFixed(0)} unit="W" icon={Zap} color="yellow" subValue={operatingPoint.N_fins} subLabel="N alette" />
+                            </div>
+
+                            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+                                <ResistanceCard label="Junction" sublabel="Rjc" r_val={b.R_jc} dt={b.dt_jc} total_dt={TotalDeltaT} colorClass="red" icon={Cpu} />
+                                <ResistanceCard label="TIM" sublabel={config.TimMode === 'advanced' ? 'PGS' : 'Standard'} r_val={b.R_tim} dt={b.dt_tim} total_dt={TotalDeltaT} colorClass="orange" icon={Layers} />
+                                <ResistanceCard label="Spreading" sublabel="Base" r_val={b.R_spread} dt={b.dt_spread} total_dt={TotalDeltaT} colorClass={b.dt_spread > 5 ? 'yellow' : 'blue'} icon={TrendingDown} />
+                                <ResistanceCard label="Conduction" sublabel="Axial" r_val={b.R_cond} dt={b.dt_cond} total_dt={TotalDeltaT} colorClass="blue" icon={Box} />
+                                <ResistanceCard label="Convection" sublabel="Air" r_val={b.R_conv} dt={b.dt_conv} total_dt={TotalDeltaT} colorClass="cyan" icon={Wind} />
+                                <div className="glass-panel p-4 rounded-xl border border-purple-500/30 flex flex-col justify-center items-center">
+                                    <div className="text-[10px] font-bold text-slate-500 uppercase mb-2">R Totale</div>
+                                    <div className="text-3xl font-mono font-bold text-purple-400">{safeNum(operatingPoint.R_th_total).toFixed(3)}</div>
+                                    <div className="text-[10px] text-slate-500 uppercase mt-1">K/W</div>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                <div className="glass-panel rounded-xl p-5 border border-slate-800">
+                                    <h3 className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-4 flex items-center gap-2"><TrendingDown size={14} /> Curva Ventola & Punto di Lavoro</h3>
+                                    <div className="h-64">
+                                        <ResponsiveContainer width="100%" height="100%">
+                                            <ComposedChart data={data}>
+                                                <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.5} />
+                                                <XAxis dataKey="Q" type="number" domain={[0, totalQmax * 1.1]} stroke="#64748b" fontSize={10} tickFormatter={(v) => v.toFixed(0)} label={{ value: 'Portata (CFM)', position: 'insideBottom', offset: -5, fill: '#64748b', fontSize: 10 }} />
+                                                <YAxis yAxisId="left" domain={[0, config.FanPmax * 1.2]} stroke="#64748b" fontSize={10} label={{ value: 'Pressione (Pa)', angle: -90, position: 'insideLeft', fill: '#64748b', fontSize: 10 }} />
+                                                <YAxis yAxisId="right" orientation="right" domain={[config.Tamb, Math.max(safeTj * 1.1, 100)]} stroke="#f59e0b" fontSize={10} label={{ value: 'T (°C)', angle: 90, position: 'insideRight', fill: '#f59e0b', fontSize: 10 }} />
+                                                <Tooltip contentStyle={{ backgroundColor: '#0f172a', border: '1px solid #334155', borderRadius: '8px', fontSize: '11px' }} itemStyle={{ color: '#e2e8f0' }} />
+                                                <Area yAxisId="left" type="monotone" dataKey="dP_fan" stroke="#3b82f6" fill="#3b82f6" fillOpacity={0.1} name="Curva Ventola" strokeWidth={2} />
+                                                <Line yAxisId="left" type="monotone" dataKey="dP_sys" stroke="#ef4444" strokeWidth={2} dot={false} name="Sistema" />
+                                                <Line yAxisId="right" type="monotone" dataKey="Tj" stroke="#f59e0b" strokeWidth={2} dot={false} strokeDasharray="5 5" name="T Junction" />
+                                                <ReferenceLine yAxisId="left" x={operatingPoint.Q} stroke="#10b981" strokeDasharray="3 3" label={{ value: 'OP', fill: '#10b981', fontSize: 10, position: 'top' }} />
+                                            </ComposedChart>
+                                        </ResponsiveContainer>
+                                    </div>
+                                </div>
+
+                                <div className="glass-panel rounded-xl p-5 border border-slate-800">
+                                    <h3 className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-4 flex items-center gap-2"><BarChart2 size={14} /> Distribuzione Termica</h3>
+                                    <div className="h-64">
+                                        <ResponsiveContainer width="100%" height="100%">
+                                            <BarChart data={thermalStackData} layout="vertical" margin={{ left: 80 }}>
+                                                <CartesianGrid strokeDasharray="3 3" stroke="#334155" horizontal={false} opacity={0.5} />
+                                                <XAxis type="number" domain={[config.Tamb, Math.max(safeTj, 100)]} stroke="#64748b" fontSize={10} tickFormatter={(v) => v.toFixed(0)} label={{ value: 'Temperatura (°C)', position: 'insideBottom', offset: -5, fill: '#64748b', fontSize: 10 }} />
+                                                <YAxis dataKey="name" type="category" stroke="#94a3b8" fontSize={10} width={70} tickLine={false} />
+                                                <Tooltip cursor={{fill: 'transparent'}} contentStyle={{ backgroundColor: '#0f172a', border: '1px solid #334155', borderRadius: '8px', fontSize: '11px' }} formatter={(value) => [`${value.toFixed(1)} °C`, 'Temp']} labelStyle={{ color: '#94a3b8' }} />
+                                                <Bar dataKey="temp" radius={[0, 4, 4, 0]} barSize={20}>
+                                                    {thermalStackData.map((entry, index) => (<Cell key={`cell-${index}`} fill={entry.fill} />))}
+                                                </Bar>
+                                            </BarChart>
+                                        </ResponsiveContainer>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="glass-panel rounded-xl p-5 border border-slate-800">
+                                <div className="flex items-center justify-between mb-4">
+                                    <h3 className="text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-2"><LayoutTemplate size={14} /> Visualizzazione Spreading Termico (Vista dall'alto)</h3>
+                                    <div className="flex items-center gap-4 text-[10px]">
+                                        <div className="flex items-center gap-1.5"><div className="w-3 h-3 bg-red-500 rounded-sm"></div><span className="text-slate-400">Die ({config.DieSize}mm)</span></div>
+                                        {config.TimMode === 'advanced' && <div className="flex items-center gap-1.5"><div className="w-3 h-3 bg-orange-500/50 border border-orange-500 rounded-sm"></div><span className="text-slate-400">TIM ({config.Tim_Size}mm)</span></div>}
+                                        <div className="flex items-center gap-1.5"><div className="w-3 h-3 bg-slate-700 border border-slate-600 rounded-sm"></div><span className="text-slate-400">Dissipatore ({config.W}×{config.L}mm)</span></div>
+                                    </div>
+                                </div>
+                                <div className="flex items-center justify-center py-8 bg-slate-950/50 rounded-lg border border-slate-800/50">
+                                    <div className="relative">
+                                        <div className="bg-slate-800/50 border-2 border-slate-600 rounded-lg relative flex items-center justify-center shadow-2xl" style={{ width: Math.min(500, config.W * 4), height: Math.min(400, config.L * 4) }}>
+                                            <div className="absolute inset-0 opacity-10" style={{backgroundImage: 'linear-gradient(#475569 1px, transparent 1px), linear-gradient(90deg, #475569 1px, transparent 1px)', backgroundSize: '20px 20px'}}></div>
+                                            <div className="absolute inset-0 bg-gradient-radial from-blue-500/5 via-transparent to-transparent opacity-50"></div>
+                                            {config.TimMode === 'advanced' && (
+                                                <div className="absolute bg-gradient-to-br from-orange-500/40 to-orange-600/20 border-2 border-orange-500/60 rounded flex items-center justify-center shadow-lg shadow-orange-900/20" style={{ width: (config.Tim_Size / config.W) * Math.min(500, config.W * 4), height: (config.Tim_Size / config.L) * Math.min(400, config.L * 4) }}>
+                                                    <div className="text-center">
+                                                        <div className="text-[10px] text-orange-300 font-mono font-bold">TIM</div>
+                                                        <div className="text-[8px] text-orange-200/70">{config.Tim_Size}×{config.Tim_Size}mm</div>
+                                                        <div className="text-[7px] text-orange-200/50 mt-0.5">kxy={config.Tim_kxy}</div>
+                                                    </div>
+                                                    <div className="absolute inset-0 flex items-center justify-center opacity-30"><div className="w-full h-0.5 bg-gradient-to-r from-transparent via-orange-400 to-transparent"></div><div className="h-full w-0.5 bg-gradient-to-b from-transparent via-orange-400 to-transparent absolute"></div></div>
+                                                </div>
+                                            )}
+                                            <div className="absolute bg-gradient-to-br from-red-500 to-red-600 border-2 border-red-400 rounded shadow-xl shadow-red-900/30 flex items-center justify-center z-10" style={{ width: (config.DieSize / config.W) * Math.min(500, config.W * 4), height: (config.DieSize / config.L) * Math.min(400, config.L * 4) }}>
+                                                <div className="text-center"><div className="text-[10px] text-white font-mono font-bold">DIE</div><div className="text-[8px] text-red-100">{config.P}W</div></div>
+                                            </div>
+                                        </div>
+                                        <div className="absolute -bottom-6 left-0 right-0 text-center text-[10px] text-slate-500 font-mono">{config.W} mm</div>
+                                        <div className="absolute -left-8 top-0 bottom-0 flex items-center text-[10px] text-slate-500 font-mono" style={{writingMode: 'vertical-rl'}}>{config.L} mm</div>
+                                    </div>
+                                </div>
+                                {config.TimMode === 'advanced' && (
+                                    <div className="mt-4 grid grid-cols-3 gap-4 text-center">
+                                        <div className="p-3 bg-slate-950 rounded-lg border border-slate-800"><div className="text-[9px] text-slate-500 uppercase mb-1">Area Die</div><div className="text-sm font-mono font-bold text-slate-300">{(Math.pow(config.DieSize, 2)).toFixed(0)} mm²</div></div>
+                                        <div className="p-3 bg-orange-950/20 rounded-lg border border-orange-900/30"><div className="text-[9px] text-orange-400/70 uppercase mb-1">Area TIM</div><div className="text-sm font-mono font-bold text-orange-400">{(Math.pow(config.Tim_Size, 2)).toFixed(0)} mm²</div></div>
+                                        <div className="p-3 bg-slate-950 rounded-lg border border-slate-800"><div className="text-[9px] text-slate-500 uppercase mb-1">Fattore Spreading</div><div className="text-sm font-mono font-bold text-emerald-400">{(Math.pow(config.Tim_Size/config.DieSize, 2)).toFixed(1)}x</div></div>
+                                    </div>
+                                )}
+                            </div>
+
+                            <div className="glass-panel rounded-xl p-5 border border-slate-800">
+                                <h3 className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-4 flex items-center gap-2"><Settings size={14} /> Dettagli Tecnici</h3>
+                                <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-[11px]">
+                                    <div className="space-y-1"><span className="text-slate-500">Numero Alette:</span><span className="block font-mono text-slate-300 text-lg">{operatingPoint.N_fins}</span></div>
+                                    <div className="space-y-1"><span className="text-slate-500">Reynolds:</span><span className="block font-mono text-slate-300 text-lg">{safeNum(operatingPoint.Re).toFixed(0)}</span></div>
+                                    <div className="space-y-1"><span className="text-slate-500">Velocità Canale:</span><span className="block font-mono text-slate-300 text-lg">{safeNum(operatingPoint.v_ch).toFixed(2)} m/s</span></div>
+                                    <div className="space-y-1"><span className="text-slate-500">Efficienza TIM:</span><span className="block font-mono text-orange-400 text-lg">{safeNum(operatingPoint.TimEffectiveness).toFixed(2)}x</span></div>
+                                </div>
+                            </div>
+                        </div>
+                    </main>
+                    
+                    <footer className="glass-panel border-t border-slate-800 p-4 mt-8">
+                        <div className="max-w-[1600px] mx-auto flex flex-col md:flex-row justify-between items-center gap-2 text-[10px] text-slate-500">
+                            <div>ThermalSim Pro v24.0 - Anisotropic TIM Heat Spreader Engine</div>
+                            <div className="flex items-center gap-4">
+                                <span>Basato su Pyrolytic Graphite Sheet (PGS) Technology</span>
+                                <a href="https://github.com" target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 hover:text-slate-300 transition-colors">
+                                    <Github size={12} /> Open Source
+                                </a>
+                            </div>
+                        </div>
+                    </footer>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<ThermalSimApp />);
+    </script>
+</body>
+</html>
+
